@@ -13,10 +13,14 @@ set BIN_DIR = "$HOME/.local/bin"
 
 set INSTALL_HOOK = 0
 set INSTALL_BIN = 0
+set INSTALL_LOCAL = 0
+set LOCAL_REPO = "."
 set PROMPT_USER = 1
 
 # Parse arguments
-foreach arg ( $argv:q )
+while ( $#argv > 0 )
+    set arg = "$1"
+    shift argv
     switch ( "$arg" )
         case "--noprompt":
         case "-y":
@@ -35,14 +39,30 @@ foreach arg ( $argv:q )
             set INSTALL_BIN = 1
             set PROMPT_USER = 0
             breaksw
+        case "--local":
+            set INSTALL_HOOK = 1
+            set INSTALL_BIN = 0
+            set INSTALL_LOCAL = 1
+            set PROMPT_USER = 0
+            # Optional target repository path: consume the next argument
+            # unless it is another option.
+            if ( $#argv > 0 ) then
+                if ( "$1" !~ "-*" ) then
+                    set LOCAL_REPO = "$1"
+                    shift argv
+                endif
+            endif
+            breaksw
         case "--help":
         case "-h":
             echo "Usage: ./setup.csh [OPTIONS]"
             echo ""
             echo "Options:"
-            echo "  --noprompt, -y, --all   Install both global Git hook and CLI tool without prompting"
-            echo "  --hook-only             Install only global Git hook (~/.git_hooks)"
+            echo "  --noprompt, -y, --all   Install both global Git hooks and CLI tool without prompting"
+            echo "  --hook-only             Install only global Git hooks (~/.git_hooks)"
             echo "  --bin-only              Install only CLI tool (~/.local/bin)"
+            echo "  --local [PATH]          Install hooks into one repository's own hooks directory"
+            echo "                          (PATH defaults to the current directory; no global config changes)"
             echo "  -h, --help              Show this help message"
             exit 0
         default:
@@ -117,16 +137,33 @@ if ( $INSTALL_BIN == 1 ) then
     echo "      -> Installed: $BIN_DIR/detect_emoji.py"
 endif
 
-# 2. Install Global Git Hook to ~/.git_hooks
+# 2. Install Git hooks (global ~/.git_hooks, or one repository's own hooks dir)
 if ( $INSTALL_HOOK == 1 ) then
-    echo "[2/2] Installing Global Git Hooks to $HOOKS_DIR..."
+    if ( $INSTALL_LOCAL == 1 ) then
+        # Local mode: LOCAL_REPO may be any path inside the target repository.
+        git -C "$LOCAL_REPO" rev-parse --git-dir >& /dev/null
+        if ( $status != 0 ) then
+            echo "Error: '$LOCAL_REPO' is not inside a git repository."
+            echo "Pass the repository path: ./setup.csh --local /path/to/repo"
+            exit 1
+        endif
+        set REPO_DIR = `cd "$LOCAL_REPO" && pwd`
+        set COMMON_DIR = `git -C "$REPO_DIR" rev-parse --git-common-dir`
+        if ( "$COMMON_DIR" !~ "/*" ) then
+            set COMMON_DIR = "$REPO_DIR/$COMMON_DIR"
+        endif
+        set HOOKS_DIR = "$COMMON_DIR/hooks"
+        echo "[2/2] Installing Git Hooks into repository $REPO_DIR ..."
+    else
+        echo "[2/2] Installing Global Git Hooks to $HOOKS_DIR..."
 
-    # Check if a previous custom core.hooksPath was configured
-    set PREV_HOOKS = "`git config --global core.hooksPath`"
-    if ( "$PREV_HOOKS" != "" && "$PREV_HOOKS" != "$HOOKS_DIR" ) then
-        echo "      WARNING: Previous global core.hooksPath was set to: $PREV_HOOKS"
-        echo "      Backing up previous setting in git config as 'core.hooksPathBackup'"
-        git config --global core.hooksPathBackup "$PREV_HOOKS"
+        # Check if a previous custom global core.hooksPath was configured
+        set PREV_HOOKS = "`git config --global core.hooksPath`"
+        if ( "$PREV_HOOKS" != "" && "$PREV_HOOKS" != "$HOOKS_DIR" ) then
+            echo "      WARNING: Previous global core.hooksPath was set to: $PREV_HOOKS"
+            echo "      Backing up previous setting in git config as 'core.hooksPathBackup'"
+            git config --global core.hooksPathBackup "$PREV_HOOKS"
+        endif
     endif
 
     if ( ! -d "$HOOKS_DIR" ) then
@@ -267,11 +304,25 @@ if ( $INSTALL_HOOK == 1 ) then
     chmod +x "$HOOKS_DIR/pre-commit"
     chmod +x "$HOOKS_DIR/commit-msg"
 
-    git config --global core.hooksPath "$HOOKS_DIR"
-    set CURRENT_PATH = `git config --global core.hooksPath`
     echo "      -> Installed: $HOOKS_DIR/pre-commit"
     echo "      -> Installed: $HOOKS_DIR/commit-msg"
-    echo "      -> Configured git core.hooksPath = $CURRENT_PATH"
+
+    if ( $INSTALL_LOCAL == 1 ) then
+        # Point this repository at its own hooks dir, saving any previous
+        # effective value (local or global) so it can be restored later.
+        set PREV_HOOKS = "`git -C "$REPO_DIR" config core.hooksPath`"
+        if ( "$PREV_HOOKS" != "" && "$PREV_HOOKS" != "$HOOKS_DIR" ) then
+            echo "      NOTE: Previous effective core.hooksPath was: $PREV_HOOKS"
+            echo "            Saved in this repo as 'core.hooksPathBackup'"
+            git -C "$REPO_DIR" config core.hooksPathBackup "$PREV_HOOKS"
+        endif
+        git -C "$REPO_DIR" config core.hooksPath "$HOOKS_DIR"
+        echo "      -> Configured repo-local core.hooksPath = $HOOKS_DIR"
+    else
+        git config --global core.hooksPath "$HOOKS_DIR"
+        set CURRENT_PATH = `git config --global core.hooksPath`
+        echo "      -> Configured git core.hooksPath = $CURRENT_PATH"
+    endif
 
     if ( $BOTH_INSTALLED == 1 ) then
         echo ""
@@ -285,8 +336,15 @@ endif
 echo "--------------------------------------------------------"
 echo "Setup completed successfully!"
 if ( $INSTALL_HOOK == 1 ) then
-    echo "* 'git commit' in any repo will clean emoji in staged files and final commit messages."
-    echo "* Note: Repo-local .git/hooks/pre-commit and commit-msg hooks will continue to run automatically."
+    if ( $INSTALL_LOCAL == 1 ) then
+        echo "* 'git commit' in this repo will clean emoji in staged files and final commit messages."
+        echo "* Note: Existing repo-local pre-commit/commit-msg hooks were preserved and still run."
+        echo "* Global git config was not modified. Uninstall with:"
+        echo "    git -C $REPO_DIR config --unset core.hooksPath"
+    else
+        echo "* 'git commit' in any repo will clean emoji in staged files and final commit messages."
+        echo "* Note: Repo-local .git/hooks/pre-commit and commit-msg hooks will continue to run automatically."
+    endif
 endif
 if ( $INSTALL_BIN == 1 ) then
     echo "* Run 'detect_emoji.py --help' to use the CLI tool manually anytime."

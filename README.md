@@ -114,6 +114,26 @@ chmod +x setup.csh
 
 Both installers prompt by default and accept `--noprompt` / `-y` / `--all`, `--hook-only`, or `--bin-only`. Without a terminal, one of these flags is required.
 
+### Local (per-repo) installation
+To install the hooks into a single repository instead of globally, pass `--local` with an optional target path (defaults to the current directory; any path inside the repo works):
+
+```bash
+cd emoji
+./setup.sh --local /path/to/repo
+# or, from inside the target repository:
+/path/to/emoji/setup.sh --local
+```
+
+This copies `detect_emoji.py`, `pre-commit`, and `commit-msg` into the repository's own hooks directory (resolved via `git rev-parse --git-path hooks`, so linked worktrees share the main repo's hooks), preserves any existing local hooks as chained `pre-commit-legacy` / `commit-msg-legacy` siblings, and sets a **repo-local** `core.hooksPath` — saving any previous effective value in that repo as `core.hooksPathBackup`. Global git config is not modified. To uninstall from that repo:
+
+```bash
+git -C /path/to/repo config --unset core.hooksPath
+# optionally restore the previous value first:
+git -C /path/to/repo config core.hooksPath "$(git -C /path/to/repo config core.hooksPathBackup)"
+```
+
+Note: git uses a single `core.hooksPath`, so a repo-local install shadows the global hooks in that repo. If both cleaners are installed globally, install the em-dash cleaner into the repo as well (or accept emoji-only cleaning there).
+
 If a different global pre-commit hook already occupies `~/.git_hooks/pre-commit` (for example the em-dash cleaner), it is preserved as `pre-commit-emdash` (or `pre-commit-legacy`) and chained automatically, so both hooks keep running. A different global `commit-msg` hook is preserved as `commit-msg-emdash` (or `commit-msg-legacy`) and run before final message cleaning.
 
 Preserved `pre-commit-emoji`, `pre-commit-legacy`, `commit-msg-emoji`, or `commit-msg-legacy` siblings are moved to non-chained `.disabled` backups only when they match this project's header and functional fix path. Existing backups, including dangling symlinks, are not overwritten. This leaves one file-cleaning pass and one message-cleaning pass per commit; unrelated hooks and comment-only mentions of `detect_emoji` are not disabled. Custom hooks that invoke their own cleaner should be reviewed manually.

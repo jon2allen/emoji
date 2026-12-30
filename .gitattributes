@@ -12,3 +12,5 @@ README.md -emoji
 # Test fixtures also hold dash variants that must survive the em-dash cleaner
 test_emoji.py -emdash
 test_hook.py -emdash
+# Documentation holds a literal em dash in prose
+README.md -emdash

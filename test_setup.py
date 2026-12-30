@@ -247,6 +247,108 @@ def test_setup_sh_preserves_existing_commit_msg_hook(tmp_path):
     assert message.strip() == "legacymessage"
 
 
+def make_local_env(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = dict(
+        os.environ,
+        HOME=str(home),
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=str(home / ".gitconfig"),
+    )
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(name, None)
+    return home, env
+
+
+def exercise_local_install(tmp_path, installer):
+    home, env = make_local_env(tmp_path)
+    # A pre-existing global hooksPath that local mode must override per-repo.
+    run(["git", "config", "--global", "core.hooksPath", str(home / "other_hooks")], cwd=SRC, env=env)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run(["git", "init", "-q"], cwd=repo, env=env)
+    run(["git", "config", "user.name", "test"], cwd=repo, env=env)
+    run(["git", "config", "user.email", "test@example.test"], cwd=repo, env=env)
+    repo_hooks = repo / ".git" / "hooks"
+    assert not (repo_hooks / "pre-commit").exists()
+
+    result = run([*installer, "--local", str(repo)], cwd=SRC, env=env, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    assert (repo_hooks / "pre-commit").read_bytes() == (SRC / "pre-commit").read_bytes()
+    assert (repo_hooks / "commit-msg").read_bytes() == (SRC / "commit-msg").read_bytes()
+    assert (repo_hooks / "detect_emoji.py").read_bytes() == (SRC / "detect_emoji.py").read_bytes()
+    configured = run(["git", "config", "core.hooksPath"], cwd=repo, env=env).stdout.strip()
+    assert configured == str(repo_hooks)
+    backup = run(["git", "config", "core.hooksPathBackup"], cwd=repo, env=env).stdout.strip()
+    assert backup == str(home / "other_hooks")
+    # Global config untouched by local mode
+    assert run(["git", "config", "--global", "core.hooksPath"], cwd=SRC, env=env).stdout.strip() == str(home / "other_hooks")
+
+    (repo / "file.txt").write_text(f"a{EMOJI}b\n", encoding="utf-8")
+    run(["git", "add", "file.txt"], cwd=repo, env=env)
+    result = run(["git", "commit", "-qm", f"test{EMOJI}message"], cwd=repo, env=env, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    committed = run(["git", "show", "HEAD:file.txt"], cwd=repo, env=env).stdout
+    assert committed == "ab\n"
+    message = run(["git", "log", "-1", "--format=%B"], cwd=repo, env=env).stdout
+    assert message.strip() == "testmessage"
+
+
+def test_setup_sh_local_installs_into_target_repo(tmp_path):
+    exercise_local_install(tmp_path, [SRC / "setup.sh"])
+
+
+@pytest.mark.skipif(shutil.which("csh") is None, reason="csh is not installed")
+def test_setup_csh_local_installs_into_target_repo(tmp_path):
+    exercise_local_install(tmp_path, [shutil.which("csh"), SRC / "setup.csh"])
+
+
+def test_setup_sh_local_defaults_to_cwd(tmp_path):
+    home, env = make_local_env(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run(["git", "init", "-q"], cwd=repo, env=env)
+    result = run([SRC / "setup.sh", "--local"], cwd=repo, env=env, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (repo / ".git" / "hooks" / "commit-msg").exists()
+
+
+def test_setup_sh_local_rejects_non_repo(tmp_path):
+    home, env = make_local_env(tmp_path)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    result = run([SRC / "setup.sh", "--local", str(plain)], cwd=SRC, env=env, check=False)
+    assert result.returncode != 0
+    assert "not inside a git repository" in result.stderr
+
+
+def test_setup_sh_local_preserves_existing_local_hooks(tmp_path):
+    home, env = make_local_env(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run(["git", "init", "-q"], cwd=repo, env=env)
+    run(["git", "config", "user.name", "test"], cwd=repo, env=env)
+    run(["git", "config", "user.email", "test@example.test"], cwd=repo, env=env)
+    repo_hooks = repo / ".git" / "hooks"
+    legacy_log = tmp_path / "local-legacy-calls"
+    write_executable(
+        repo_hooks / "pre-commit",
+        f"#!/bin/sh\nprintf 'run\\n' >> {shlex.quote(str(legacy_log))}\n",
+    )
+    result = run([SRC / "setup.sh", "--local", str(repo)], cwd=SRC, env=env, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (repo_hooks / "pre-commit").read_bytes() == (SRC / "pre-commit").read_bytes()
+    assert (repo_hooks / "pre-commit-legacy").read_text(encoding="utf-8").startswith("#!/bin/sh")
+
+    (repo / "file.txt").write_text("clean\n", encoding="utf-8")
+    run(["git", "add", "file.txt"], cwd=repo, env=env)
+    result = run(["git", "commit", "-qm", "test"], cwd=repo, env=env, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert legacy_log.read_text(encoding="utf-8").splitlines() == ["run"]
+
+
 @pytest.mark.parametrize("hook_name", ["pre-commit", "commit-msg"])
 @pytest.mark.parametrize("kind", ["directory", "dangling_symlink"])
 def test_setup_sh_rejects_non_regular_active_hook(tmp_path, hook_name, kind):
