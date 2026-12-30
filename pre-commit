@@ -18,6 +18,29 @@ run_chained_hook() {
     "$_path" "$@" || exit $?
 }
 
+# Recognize this project's cleaners by their header and functional fix path,
+# not by an incidental comment mentioning detect_emoji.
+is_project_emoji_hook() {
+    [ -f "$1" ] || return 1
+    grep -Eq '^# Portable Git (pre-commit|commit-msg) hook' "$1" 2>/dev/null &&
+        grep -Eq '^[[:space:]]*[^#[:space:]].*detect_emoji\.py' "$1" 2>/dev/null &&
+        grep -Eq '^[[:space:]]*[^#[:space:]].*--fix' "$1" 2>/dev/null
+}
+
+# Chain to sibling hooks sharing this global hooks directory, including
+# numbered backups. Known project duplicates are skipped to prevent rework.
+run_sibling_hooks() {
+    _base=$1
+    shift
+    for _candidate in "$HOOKS_SIBLINGS/$_base" "$HOOKS_SIBLINGS/$_base".[0-9]*; do
+        [ -f "$_candidate" ] && [ -x "$_candidate" ] || continue
+        if [ "$_base" = "pre-commit-legacy" ] && is_project_emoji_hook "$_candidate"; then
+            continue
+        fi
+        run_chained_hook "$_candidate" "$@"
+    done
+}
+
 # 1. Chain to the repository-local hook if present (.git/hooks/pre-commit)
 # This ensures Husky, lint-staged, or secret scanners are NOT bypassed.
 # Guard with an environment variable so chained sibling hooks do not re-run it.
@@ -32,8 +55,8 @@ fi
 # 2. Chain to sibling hooks sharing this global hooks directory, so the em-dash
 # cleaner (preserved as pre-commit-emdash) and any other saved hook still run.
 HOOKS_SIBLINGS=$(dirname "$HOOK_REAL")
-run_chained_hook "$HOOKS_SIBLINGS/pre-commit-emdash" "$@"
-run_chained_hook "$HOOKS_SIBLINGS/pre-commit-legacy" "$@"
+run_sibling_hooks pre-commit-emdash "$@"
+run_sibling_hooks pre-commit-legacy "$@"
 
 # 3. Locate Python 3
 PYTHON_BIN=""

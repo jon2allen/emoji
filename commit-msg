@@ -1,0 +1,140 @@
+#!/bin/sh
+# Portable Git commit-msg hook (POSIX sh compatible across macOS, Linux, FreeBSD)
+# Clean emoji from the final commit message after -m or editor input.
+
+# Real path of this hook, computed once for loop guards below
+HOOK_REAL=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+
+# Run a chained hook unless it is this very file (prevents infinite loops when
+# core.hooksPath points back here). Exits with the chained hook's status on failure.
+run_chained_hook() {
+    _path=$1
+    shift
+    [ -f "$_path" ] && [ -x "$_path" ] || return 0
+    _real=$(cd "$(dirname "$_path")" && pwd)/$(basename "$_path")
+    [ "$_real" != "$HOOK_REAL" ] || return 0
+    "$_path" "$@" || exit $?
+}
+
+# Recognize this project's cleaners by their header and functional fix path,
+# not by an incidental comment mentioning detect_emoji.
+is_project_emoji_hook() {
+    [ -f "$1" ] || return 1
+    grep -Eq '^# Portable Git (pre-commit|commit-msg) hook' "$1" 2>/dev/null &&
+        grep -Eq '^[[:space:]]*[^#[:space:]].*detect_emoji\.py' "$1" 2>/dev/null &&
+        grep -Eq '^[[:space:]]*[^#[:space:]].*--fix' "$1" 2>/dev/null
+}
+
+# Chain to sibling hooks sharing this global hooks directory, including
+# numbered backups. Known project duplicates are skipped to prevent rework.
+run_sibling_hooks() {
+    _base=$1
+    shift
+    for _candidate in "$HOOKS_SIBLINGS/$_base" "$HOOKS_SIBLINGS/$_base".[0-9]*; do
+        [ -f "$_candidate" ] && [ -x "$_candidate" ] || continue
+        if is_project_emoji_hook "$_candidate"; then
+            continue
+        fi
+        run_chained_hook "$_candidate" "$@"
+    done
+}
+
+MESSAGE_FILE=${1:-}
+if [ -z "$MESSAGE_FILE" ] || [ ! -f "$MESSAGE_FILE" ]; then
+    echo "[emoji commit-msg] Error: commit message file not found; commit blocked." >&2
+    exit 1
+fi
+if [ -L "$MESSAGE_FILE" ]; then
+    echo "[emoji commit-msg] Error: commit message must be a regular file, not a symlink; commit blocked." >&2
+    exit 1
+fi
+
+# 1. Chain to the repository-local hook first, so its changes are included in
+# the final message cleaned below. Use a hook-specific guard for sibling hooks.
+if [ -z "${GIT_LOCAL_COMMIT_MSG_RAN:-}" ]; then
+    export GIT_LOCAL_COMMIT_MSG_RAN=1
+    COMMON_DIR=$(git rev-parse --git-common-dir 2>/dev/null || echo ".git")
+    LOCAL_HOOK="$COMMON_DIR/hooks/commit-msg"
+    run_chained_hook "$LOCAL_HOOK" "$@"
+fi
+
+# 2. Run preserved global hooks before cleaning. Numbered legacy hooks are
+# supported, while duplicate emoji cleaners are skipped to prevent rework.
+HOOKS_SIBLINGS=$(dirname "$HOOK_REAL")
+run_sibling_hooks commit-msg-emdash "$@"
+run_sibling_hooks commit-msg-legacy "$@"
+
+# A chained hook must not replace the message with a symlink or non-regular file.
+if [ -L "$MESSAGE_FILE" ] || [ ! -f "$MESSAGE_FILE" ]; then
+    echo "[emoji commit-msg] Error: commit message must remain a regular file, not a symlink; commit blocked." >&2
+    exit 1
+fi
+
+# 3. Locate Python 3
+PYTHON_BIN=""
+if command -v python3 >/dev/null 2>&1; then
+    PYTHON_BIN="python3"
+elif command -v python >/dev/null 2>&1; then
+    PYTHON_BIN="python"
+fi
+
+if [ -z "$PYTHON_BIN" ]; then
+    echo "[emoji commit-msg] Error: python3 not found on PATH; commit blocked." >&2
+    exit 1
+fi
+
+# Locate detect_emoji.py
+SCRIPT_PATH=""
+if [ -f "$HOME/.git_hooks/detect_emoji.py" ]; then
+    SCRIPT_PATH="$HOME/.git_hooks/detect_emoji.py"
+elif [ -f "$HOME/.local/bin/detect_emoji.py" ]; then
+    SCRIPT_PATH="$HOME/.local/bin/detect_emoji.py"
+else
+    SIBLING="$(dirname "$0")/detect_emoji.py"
+    if [ -f "$SIBLING" ]; then
+        SCRIPT_PATH="$SIBLING"
+    fi
+fi
+
+if [ -z "$SCRIPT_PATH" ]; then
+    echo "[emoji commit-msg] Error: detect_emoji.py not found; commit blocked." >&2
+    exit 1
+fi
+
+if ! "$PYTHON_BIN" "$SCRIPT_PATH" --help >/dev/null 2>&1; then
+    echo "[emoji commit-msg] Error: $PYTHON_BIN cannot run $SCRIPT_PATH; commit blocked." >&2
+    exit 1
+fi
+
+# The scanner intentionally skips binary input for ordinary file scans. A
+# commit message must instead be valid UTF-8 text so it cannot bypass cleaning.
+if ! "$PYTHON_BIN" -c 'import sys; data = open(sys.argv[1], "rb").read(); data.decode("utf-8"); sys.exit(1 if b"\x00" in data else 0)' "$MESSAGE_FILE" >/dev/null 2>&1; then
+    echo "[emoji commit-msg] Error: commit message must be UTF-8 text without NUL bytes; commit blocked." >&2
+    exit 1
+fi
+
+# 4. Clean messages need one read-only check. For a dirty message, fix the
+# temporary message file and verify the result before allowing the commit.
+"$PYTHON_BIN" "$SCRIPT_PATH" -q --exit-code -- "$MESSAGE_FILE" >/dev/null 2>&1
+CHECK_STATUS=$?
+case "$CHECK_STATUS" in
+    0) exit 0 ;;
+    1) ;;
+    *)
+        echo "[emoji commit-msg] Error: message check failed (status $CHECK_STATUS); commit blocked." >&2
+        exit 1
+        ;;
+esac
+
+if ! "$PYTHON_BIN" "$SCRIPT_PATH" -q --fix --format -- "$MESSAGE_FILE" >/dev/null 2>&1; then
+    echo "[emoji commit-msg] Error: could not clean the commit message; commit blocked." >&2
+    exit 1
+fi
+
+if ! "$PYTHON_BIN" "$SCRIPT_PATH" -q --exit-code -- "$MESSAGE_FILE" >/dev/null 2>&1; then
+    echo "[emoji commit-msg] Error: the commit message could not be cleaned safely; commit blocked. Fix the message or bypass once with --no-verify." >&2
+    exit 1
+fi
+
+echo "[emoji commit-msg] Cleaned emoji from the commit message." >&2
+exit 0

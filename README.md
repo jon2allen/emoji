@@ -1,6 +1,6 @@
-# Portable Global Git Hook: Emoji Detector & Cleaner
+# Portable Global Git Hooks: Emoji Detector & Cleaner
 
-A portable, cross-platform global Git pre-commit hook that automatically catches and cleans emoji (and emoji-like pictographs, symbols, flags, and their invisible joiners/selectors) in staged files upon `git commit`. Detected emoji are removed by default, or replaced with curated ASCII equivalents such as `[ok]` and `<3` with `--mode replace`.
+A portable, cross-platform pair of global Git hooks that automatically catches and cleans emoji (and emoji-like pictographs, symbols, flags, and their invisible joiners/selectors) in staged files and final commit messages during `git commit`. Detected emoji are removed by default, or replaced with curated ASCII equivalents such as `[ok]` and `<3` with `--mode map`.
 
 Compatible across **macOS**, **Linux** (bash/sh), and **FreeBSD** (sh/csh/tcsh).
 
@@ -12,10 +12,11 @@ When installed, running `git commit` in **any** Git repository on your machine w
 2. Scan their staged content in a single batched pass with `detect_emoji.py`.
 3. If any emoji are staged, automatically remove them, dropping any space the removal strands in front of punctuation. Orphaned invisible components (variation selectors, zero-width joiners) are always deleted.
 4. Re-stage the cleaned files before completing the commit.
+5. Clean the final commit message after `-m` or editor input with the `commit-msg` hook.
 
-The commit is **rejected** rather than auto-fixed when fixing could disturb your work: the file has unstaged edits, you ran `git commit <path>`, or the file cannot be written. Files with no staged emoji are never touched.
+The commit is **rejected** rather than auto-fixed when staged-file fixing could disturb your work: the file has unstaged edits, you ran `git commit <path>`, or the file cannot be written. A commit message that cannot be cleaned safely also blocks the commit. Messages must remain regular files, not symlinks, and contain UTF-8 text without NUL bytes. Missing or broken message-cleaning dependencies block rather than silently bypass cleaning. Files with no staged emoji and already-clean messages are not modified.
 
-The hook also runs the repository's own `.git/hooks/pre-commit` first, then any sibling hook sharing the global hooks directory (for example the em-dash cleaner preserved as `pre-commit-emdash`). Hooks in other locations and other hook types are not chained, and commit messages are not scanned.
+The `pre-commit` hook runs the repository's own `.git/hooks/pre-commit` first, then preserved sibling hooks. The `commit-msg` hook runs the repository's own `.git/hooks/commit-msg` first, then preserved global `commit-msg-emdash` / `commit-msg-legacy` hooks, and cleans the final message last. Other hook types are not chained. `git commit --no-verify` bypasses both cleaners.
 
 ### Multi-codepoint emoji are handled as one unit
 Zero-width-joiner sequences (family groups, profession emoji), flags (regional indicator pairs), skin tone modifiers, and keycap sequences are processed as a single cluster, so no half-emoji or orphaned joiners are left behind. A keycap like `1` plus the keycap component reduces to the digit itself.
@@ -64,9 +65,11 @@ You run: git commit
    Runs any other global tools you have installed.
    │
    ▼
-[Step 3: Global Emoji Cleaner] (detect_emoji.py)
-   Scans and cleans staged files, then finishes the commit.
+[Step 3: Global Emoji Cleaner] (pre-commit + detect_emoji.py)
+   Scans and cleans staged files.
 ```
+
+Git then prepares the commit message and finishes any editor session. The `commit-msg` hook runs `.git/hooks/commit-msg` and preserved `commit-msg-emdash` / `commit-msg-legacy` hooks before cleaning the final message. Thus, message edits made by local hooks or the editor are included in the final cleaning pass.
 
 ### What This Means For You
 * **Your existing workflows stay intact**: If a repository has its own tests, linters, or Husky hooks, they will continue to run first as normal.
@@ -82,10 +85,11 @@ You run: git commit
 
 ## Directory Contents
 - **`detect_emoji.py`**: Standalone Python 3 scanner and cleaner (supports `-r`, `--fix`, `--mode strip|space|map`, `--format`, `--dry-run`, `--backup`, `--json`, `--exit-code`, `--density`, `--group-by`, `--top`, and `-q`; requires Python 3.7+).
-- **`pre-commit`**: POSIX `/bin/sh` hook script placed in `~/.git_hooks/`.
+- **`pre-commit`**: POSIX `/bin/sh` hook that cleans staged files.
+- **`commit-msg`**: POSIX `/bin/sh` hook that cleans the final commit message.
 - **`setup.sh`**: Setup installer for macOS and Linux (`sh`/`bash`/`zsh`).
 - **`setup.csh`**: Setup installer for FreeBSD and `csh`/`tcsh` shells.
-- **`test_emoji.py`**, **`test_hook.py`**: Test suite (`python3 -m pytest`).
+- **`test_emoji.py`**, **`test_hook.py`**, **`test_commit_msg.py`**, **`test_setup.py`**: Scanner, real Git-hook, and installer test suite (`python3 -m pytest`).
 - **`generate_testbed.py`**: Injects emoji into a source text at a target density for testing the metric.
 - **`emoji_analysis.sh`**: Runner script that executes unit tests and generates the density analysis table across the testbed.
 - **`testbed/`**: Synthetic emoji-laden texts at controlled densities (generated from `cat_story.txt` with emoji stripped).
@@ -110,7 +114,9 @@ chmod +x setup.csh
 
 Both installers prompt by default and accept `--noprompt` / `-y` / `--all`, `--hook-only`, or `--bin-only`. Without a terminal, one of these flags is required.
 
-If a different global pre-commit hook already occupies `~/.git_hooks/pre-commit` (for example the em-dash cleaner), it is preserved as `pre-commit-emdash` (or `pre-commit-legacy`) and chained automatically, so both hooks keep running.
+If a different global pre-commit hook already occupies `~/.git_hooks/pre-commit` (for example the em-dash cleaner), it is preserved as `pre-commit-emdash` (or `pre-commit-legacy`) and chained automatically, so both hooks keep running. A different global `commit-msg` hook is preserved as `commit-msg-emdash` (or `commit-msg-legacy`) and run before final message cleaning.
+
+Preserved `pre-commit-emoji`, `pre-commit-legacy`, `commit-msg-emoji`, or `commit-msg-legacy` siblings are moved to non-chained `.disabled` backups only when they match this project's header and functional fix path. Existing backups, including dangling symlinks, are not overwritten. This leaves one file-cleaning pass and one message-cleaning pass per commit; unrelated hooks and comment-only mentions of `detect_emoji` are not disabled. Custom hooks that invoke their own cleaner should be reviewed manually.
 
 ---
 
@@ -166,11 +172,13 @@ With `--fix`, the cleaned text goes to stdout and reports go to stderr.
 ---
 
 ## How It Works Under the Hood
-1. Copies `detect_emoji.py` and `pre-commit` into `~/.git_hooks/`.
+1. Copies `detect_emoji.py`, `pre-commit`, and `commit-msg` into `~/.git_hooks/`.
 2. Runs `git config --global core.hooksPath ~/.git_hooks`, saving any previous value as `core.hooksPathBackup`.
 3. Applies universally to all current and future Git repositories on the system without needing per-repository configuration.
 
-The hook hands the NUL-delimited list of staged paths to `detect_emoji.py --scan-staged`, which filters exempt paths (`git check-attr`) and reads every staged blob (`git cat-file --batch`) in one batched pass: a 50-file commit pays one Python startup instead of fifty. The staged path list is NUL-delimited end to end, so filenames containing newlines are detected; only the rare fixing loop falls back to newline splitting, and a path it cannot round-trip is rejected rather than silently committed. Requires Git 2.20+ for the batched object protocol.
+The `pre-commit` hook hands the NUL-delimited list of staged paths to `detect_emoji.py --scan-staged`, which filters exempt paths (`git check-attr`) and reads every staged blob (`git cat-file --batch`) in one batched pass: a 50-file commit pays one Python startup instead of fifty. The staged path list is NUL-delimited end to end, so filenames containing newlines are detected; only the rare fixing loop falls back to newline splitting, and a path it cannot round-trip is rejected rather than silently committed. Requires Git 2.20+ for the batched object protocol.
+
+After Git prepares the message and finishes any editor session, `commit-msg` checks the final message file. Clean messages need only that read-only check; dirty messages are fixed in place (with `--format`, so a space stranded in front of punctuation is dropped) and verified before the commit is allowed. Invalid UTF-8, NUL bytes, missing dependencies, and cleaning or verification failures block the commit rather than silently passing an unchanged message. Git bypasses `commit-msg` when `--no-verify` is used.
 
 ---
 
@@ -303,7 +311,7 @@ cat_story.txt -emoji
 ```
 
 ### 2. One-Off Commit Bypass
-To bypass pre-commit hooks for a single commit:
+To bypass both the staged-file and commit-message cleaners for a single commit (`--no-verify` bypasses `pre-commit` and `commit-msg`):
 
 ```bash
 git commit --no-verify -m "commit message"

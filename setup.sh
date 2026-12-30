@@ -8,6 +8,20 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 HOOKS_DIR="$HOME/.git_hooks"
 BIN_DIR="$HOME/.local/bin"
 
+if [ ! -f "$SCRIPT_DIR/detect_emoji.py" ] || [ ! -f "$SCRIPT_DIR/pre-commit" ] || [ ! -f "$SCRIPT_DIR/commit-msg" ]; then
+    echo "Error: could not find detect_emoji.py, pre-commit, and commit-msg next to setup.sh." >&2
+    exit 1
+fi
+
+# Recognize this project's cleaners by their header and functional fix path,
+# not by an incidental comment mentioning detect_emoji.
+is_project_emoji_hook() {
+    [ -f "$1" ] || return 1
+    grep -Eq '^# Portable Git (pre-commit|commit-msg) hook' "$1" 2>/dev/null &&
+        grep -Eq '^[[:space:]]*[^#[:space:]].*detect_emoji\.py' "$1" 2>/dev/null &&
+        grep -Eq '^[[:space:]]*[^#[:space:]].*--fix' "$1" 2>/dev/null
+}
+
 INSTALL_HOOK=0
 INSTALL_BIN=0
 HAS_FLAG=0
@@ -115,7 +129,7 @@ fi
 
 # 2. Install Global Git Hook to ~/.git_hooks
 if [ "$INSTALL_HOOK" -eq 1 ]; then
-    echo "[2/2] Installing Global Git Hook to $HOOKS_DIR..."
+    echo "[2/2] Installing Global Git Hooks to $HOOKS_DIR..."
 
     # Check if a previous custom core.hooksPath was configured
     PREV_HOOKS=$(git config --global core.hooksPath 2>/dev/null || echo "")
@@ -126,6 +140,17 @@ if [ "$INSTALL_HOOK" -eq 1 ]; then
     fi
 
     mkdir -p "$HOOKS_DIR"
+
+    # Never copy into a directory or replace a dangling symlink in an active slot.
+    for ACTIVE_HOOK in pre-commit commit-msg; do
+        ACTIVE_PATH="$HOOKS_DIR/$ACTIVE_HOOK"
+        if [ -e "$ACTIVE_PATH" ] || [ -L "$ACTIVE_PATH" ]; then
+            if [ ! -f "$ACTIVE_PATH" ]; then
+                echo "Error: $ACTIVE_PATH exists but is not a regular file; refusing to replace it." >&2
+                exit 1
+            fi
+        fi
+    done
 
     # Check if both emoji and emdash are already present in ~/.git_hooks
     BOTH_INSTALLED=0
@@ -144,29 +169,48 @@ if [ "$INSTALL_HOOK" -eq 1 ]; then
         fi
     fi
 
-    # Remove any stale pre-commit-emoji sibling so emoji and emdash never chain in a loop
-    if [ -f "$HOOKS_DIR/pre-commit-emoji" ]; then
-        rm -f "$HOOKS_DIR/pre-commit-emoji"
-        echo "      NOTE: Removed redundant pre-commit-emoji sibling to prevent hook loops."
-    fi
+    # Disable preserved duplicate emoji cleaners, but leave unrelated legacy hooks alone.
+    # Active hooks perform the emoji scan/fix; project-local hooks still run once.
+    for DUPLICATE in pre-commit-emoji pre-commit-legacy commit-msg-emoji commit-msg-legacy; do
+        DUPLICATE_PATH="$HOOKS_DIR/$DUPLICATE"
+        if is_project_emoji_hook "$DUPLICATE_PATH"; then
+            DISABLED_PATH="$DUPLICATE_PATH.disabled"
+            if [ -e "$DISABLED_PATH" ] || [ -L "$DISABLED_PATH" ]; then
+                N=1
+                while [ -e "$DISABLED_PATH.$N" ] || [ -L "$DISABLED_PATH.$N" ]; do
+                    N=$((N + 1))
+                done
+                DISABLED_PATH="$DISABLED_PATH.$N"
+            fi
+            mv "$DUPLICATE_PATH" "$DISABLED_PATH"
+            echo "      NOTE: Disabled duplicate emoji hook $DUPLICATE_PATH; preserved as $DISABLED_PATH."
+        fi
+    done
 
     # Preserve a different hook already occupying the pre-commit slot (for
     # example the em-dash cleaner). The new hook chains to pre-commit-emdash /
     # pre-commit-legacy siblings, so preserved hooks keep running.
     if [ -f "$HOOKS_DIR/pre-commit" ] && ! cmp -s "$HOOKS_DIR/pre-commit" "$SCRIPT_DIR/pre-commit"; then
-        if grep -q "detect_emoji" "$HOOKS_DIR/pre-commit" 2>/dev/null; then
+        if is_project_emoji_hook "$HOOKS_DIR/pre-commit"; then
             echo "      NOTE: Updating existing emoji pre-commit hook in place."
         elif grep -q "detect_emdash" "$HOOKS_DIR/pre-commit" 2>/dev/null; then
             BOTH_INSTALLED=1
             PRESERVE_AS="$HOOKS_DIR/pre-commit-emdash"
+            if [ -e "$PRESERVE_AS" ] || [ -L "$PRESERVE_AS" ]; then
+                N=1
+                while [ -e "$PRESERVE_AS.$N" ] || [ -L "$PRESERVE_AS.$N" ]; do
+                    N=$((N + 1))
+                done
+                PRESERVE_AS="$PRESERVE_AS.$N"
+            fi
             mv "$HOOKS_DIR/pre-commit" "$PRESERVE_AS"
-            echo "      NOTE: Existing emdash pre-commit hook preserved as pre-commit-emdash (chained automatically)."
+            echo "      NOTE: Existing emdash pre-commit hook preserved as $(basename "$PRESERVE_AS") (chained automatically)."
         else
             PRESERVE_AS="$HOOKS_DIR/pre-commit-legacy"
             # Never overwrite a previously preserved unknown hook: bump the numeric suffix
-            if [ -f "$PRESERVE_AS" ]; then
+            if [ -e "$PRESERVE_AS" ] || [ -L "$PRESERVE_AS" ]; then
                 N=1
-                while [ -f "$PRESERVE_AS.$N" ]; do
+                while [ -e "$PRESERVE_AS.$N" ] || [ -L "$PRESERVE_AS.$N" ]; do
                     N=$((N + 1))
                 done
                 PRESERVE_AS="$PRESERVE_AS.$N"
@@ -176,13 +220,48 @@ if [ "$INSTALL_HOOK" -eq 1 ]; then
         fi
     fi
 
+    # Preserve a different global commit-msg hook as a chained sibling (for
+    # example the em-dash cleaner). Numbered backups are chained too; duplicate
+    # emoji legacies are skipped.
+    if [ -f "$HOOKS_DIR/commit-msg" ] && ! cmp -s "$HOOKS_DIR/commit-msg" "$SCRIPT_DIR/commit-msg"; then
+        if is_project_emoji_hook "$HOOKS_DIR/commit-msg"; then
+            echo "      NOTE: Updating existing emoji commit-msg hook in place."
+        elif grep -q "detect_emdash" "$HOOKS_DIR/commit-msg" 2>/dev/null; then
+            BOTH_INSTALLED=1
+            PRESERVE_AS="$HOOKS_DIR/commit-msg-emdash"
+            if [ -e "$PRESERVE_AS" ] || [ -L "$PRESERVE_AS" ]; then
+                N=1
+                while [ -e "$PRESERVE_AS.$N" ] || [ -L "$PRESERVE_AS.$N" ]; do
+                    N=$((N + 1))
+                done
+                PRESERVE_AS="$PRESERVE_AS.$N"
+            fi
+            mv "$HOOKS_DIR/commit-msg" "$PRESERVE_AS"
+            echo "      NOTE: Existing emdash commit-msg hook preserved as $(basename "$PRESERVE_AS") (chained automatically)."
+        else
+            PRESERVE_AS="$HOOKS_DIR/commit-msg-legacy"
+            if [ -e "$PRESERVE_AS" ] || [ -L "$PRESERVE_AS" ]; then
+                N=1
+                while [ -e "$PRESERVE_AS.$N" ] || [ -L "$PRESERVE_AS.$N" ]; do
+                    N=$((N + 1))
+                done
+                PRESERVE_AS="$PRESERVE_AS.$N"
+            fi
+            mv "$HOOKS_DIR/commit-msg" "$PRESERVE_AS"
+            echo "      NOTE: Existing commit-msg hook preserved as $(basename "$PRESERVE_AS") (chained automatically)."
+        fi
+    fi
+
     cp "$SCRIPT_DIR/detect_emoji.py" "$HOOKS_DIR/detect_emoji.py"
     cp "$SCRIPT_DIR/pre-commit" "$HOOKS_DIR/pre-commit"
+    cp "$SCRIPT_DIR/commit-msg" "$HOOKS_DIR/commit-msg"
     chmod +x "$HOOKS_DIR/detect_emoji.py"
     chmod +x "$HOOKS_DIR/pre-commit"
+    chmod +x "$HOOKS_DIR/commit-msg"
 
     git config --global core.hooksPath "$HOOKS_DIR"
     echo "      -> Installed: $HOOKS_DIR/pre-commit"
+    echo "      -> Installed: $HOOKS_DIR/commit-msg"
     echo "      -> Configured git core.hooksPath = $(git config --global core.hooksPath)"
 
     if [ "$BOTH_INSTALLED" -eq 1 ]; then
@@ -197,8 +276,8 @@ fi
 echo "--------------------------------------------------------"
 echo "Setup completed successfully!"
 if [ "$INSTALL_HOOK" -eq 1 ]; then
-    echo "* 'git commit' in any repo will check and clean emoji safely."
-    echo "* Note: Repo-local .git/hooks/pre-commit and the em-dash sibling hook still run."
+    echo "* 'git commit' in any repo will clean emoji in staged files and final commit messages."
+    echo "* Note: Repo-local .git/hooks/pre-commit and commit-msg hooks will continue to run automatically."
 fi
 if [ "$INSTALL_BIN" -eq 1 ]; then
     echo "* Run 'detect_emoji.py --help' to use the CLI tool manually anytime."
