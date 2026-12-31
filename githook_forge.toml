@@ -1,0 +1,8 @@
+schema = 1
+name = "emoji"
+version = "1.1.0"
+profile = "exec"
+hooks = ["pre-commit", "pre-merge-commit", "commit-msg"]
+priority = 100
+mutating = false        # the script stages its own fixes
+entry = "forge-entry.sh"

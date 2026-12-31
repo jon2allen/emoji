@@ -1,0 +1,13 @@
+name: release check
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag must match the manifest version
+        run: |
+          want=$(python3 -c 'import tomllib; print(tomllib.load(open("githook_forge.toml","rb"))["version"])')
+          test "v$want" = "$GITHUB_REF_NAME"

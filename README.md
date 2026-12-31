@@ -374,3 +374,15 @@ No published paper measures emoji density per 1,000 words across LLM-generated p
 7. Pangram. *9 Signs of AI Writing, Backed by Data*. [pangram.com/signs-of-ai-writing](https://www.pangram.com/signs-of-ai-writing) - detector vendor analysis noting that aggregate emoji use is barely elevated in AI text, but which specific emojis are used differs significantly from human text.
 
 8. *Markers of AI-generated text: the measurable signs*. ScriptGrain. [scriptgrain.com/reference/markers-of-ai-writing](https://scriptgrain.com/reference/markers-of-ai-writing) - survey of measurable frequency shifts (em dashes, vocabulary, punctuation) that distinguish AI-generated text, with discussion of false-positive rates.
+
+## Use with githook-forge (optional)
+
+The same scripts also install as a [githook-forge](https://github.com/jon2allen/githook_forge)
+unit, from version 1.1.0. The standalone setup above keeps working without it.
+
+```bash
+githook-forge install --trust github:jon2allen/emoji
+```
+
+Under the forge, automatic merges are checked too. If a merge needs cleaning, the
+files are fixed and staged, the merge stops, and `git commit` finishes it.

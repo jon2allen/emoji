@@ -71,18 +71,16 @@ if [ -z "$PYTHON_BIN" ]; then
     exit 0
 fi
 
-# Locate detect_emoji.py
+# Locate detect_emoji.py: the copy next to this hook first, so a githook-forge
+# unit runs the version it was installed with.
 SCRIPT_PATH=""
-if [ -f "$HOME/.git_hooks/detect_emoji.py" ]; then
+HOOK_DIR=$(dirname "$HOOK_REAL")
+if [ -f "$HOOK_DIR/detect_emoji.py" ]; then
+    SCRIPT_PATH="$HOOK_DIR/detect_emoji.py"
+elif [ -f "$HOME/.git_hooks/detect_emoji.py" ]; then
     SCRIPT_PATH="$HOME/.git_hooks/detect_emoji.py"
 elif [ -f "$HOME/.local/bin/detect_emoji.py" ]; then
     SCRIPT_PATH="$HOME/.local/bin/detect_emoji.py"
-else
-    # Fallback to sibling directory
-    SIBLING="$(dirname "$0")/detect_emoji.py"
-    if [ -f "$SIBLING" ]; then
-        SCRIPT_PATH="$SIBLING"
-    fi
 fi
 
 if [ -z "$SCRIPT_PATH" ]; then
